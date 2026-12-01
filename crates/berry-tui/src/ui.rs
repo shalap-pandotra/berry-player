@@ -194,7 +194,42 @@ fn draw_screen(f: &mut Frame, app: &mut App) {
     }
 }
 
-/// Height of the small cover in the bottom bar, in rows (it's twice as many columns wide, so it's square).
+fn draw_blocks(f: &mut Frame, app: &mut App) {
+    if app.sixel { return; }
+    let area = app.cover_area;
+    if area.width == 0 || area.height == 0 { return; }
+    let key = (area.width, area.height);
+    if app.blocks.as_ref().is_none_or(|(k, _)| *k != key) {
+        use ratatui::style::Color;
+        let rgb = |[r, g, b]: [u8; 3]| Color::Rgb(r, g, b);
+        let lines = app
+            .cover
+            .as_deref()
+            .and_then(|c| berry_core::art::mosaic(c, key.0, key.1))
+            .map(|m| {
+                m.cells
+                    .chunks(m.cols as usize)
+                    .map(|row| {
+                        Line::from(
+                            row.iter()
+                                .map(|cell| match cell {
+                                    Some((top, bottom)) => Span::styled("▀", Style::new().fg(rgb(*top)).bg(bottom.map_or(Color::Reset, rgb))),
+                                    None => Span::raw(" "),
+                                })
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        app.blocks = Some((key, lines));
+    }
+    if let Some((_, lines)) = &app.blocks {
+        f.render_widget(Paragraph::new(lines.clone()), area);
+    }
+}
+
+/// Height of the small cover in the bottom bar
 const BAR_ROWS: u16 = 10;
 
 fn draw_now_bar(f: &mut Frame, app: &mut App, area: Rect) {
@@ -203,6 +238,7 @@ fn draw_now_bar(f: &mut Frame, app: &mut App, area: Rect) {
     let cover_block = Block::bordered().border_style(dim());
     app.cover_area = cover_block.inner(cover);
     f.render_widget(cover_block, cover);
+    draw_blocks(f, app);
 
     let block = Block::bordered().title(" now playing ").padding(Padding::horizontal(1));
     let inner = block.inner(info);
@@ -255,13 +291,6 @@ struct Col {
 fn col(text: String, style: Style, width: usize, right: bool) -> Col {
     Col { text, style, width, right }
 }
-
-/// Width for a column of names: as wide as the longest, but never more than a third of the row.
-/// Text as terminal cells: each entry takes exactly one column on screen. Text is split the way
-/// it's drawn, one visible symbol at a time, so accents stay with their letter and an emoji made of
-/// several joined together counts as the one picture it is. A wide symbol (East Asian text, most
-/// emoji) takes two entries, the second one empty. Column maths counts these, so it matches what's
-/// actually on screen rather than how many characters a title has.
 pub fn cells(s: &str) -> Vec<String> {
     use unicode_segmentation::UnicodeSegmentation;
     use unicode_width::UnicodeWidthStr;
@@ -623,8 +652,6 @@ fn draw_now_playing(f: &mut Frame, app: &mut App, area: Rect) {
     let inner = block.inner(area);
     f.render_widget(block, area);
 
-    // cells are twice as tall as they are wide: a square cover is two columns per row, and a 16:9
-    // one (video thumbnails) is about three and a half
     const INFO_ROWS: u16 = 8;
     let max_rows = inner.height.saturating_sub(INFO_ROWS + 3);
     let (rows, cols) = if app.cover_wide {
@@ -645,6 +672,7 @@ fn draw_now_playing(f: &mut Frame, app: &mut App, area: Rect) {
         let cover_block = Block::bordered().border_style(dim());
         app.cover_area = cover_block.inner(frame);
         f.render_widget(cover_block, frame);
+        draw_blocks(f, app);
     } else {
         app.cover_area = Rect::default();
     }
@@ -927,6 +955,7 @@ fn draw_help(f: &mut Frame, area: Rect, which: Help) {
                 (":folder D:\\Music", "switch to another music folder (remembered)"),
                 (":rescan", "reread the current folder"),
                 (":icons nerd", "Nerd Font control icons (:icons plain to undo)"),
+                (":art blocks", "covers in blocks, for terminals without Sixel (auto / sixel)"),
                 (":help", "this list"),
                 (":q", "quit"),
                 ("", ""),

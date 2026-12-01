@@ -1,10 +1,3 @@
-//! The berry look for cover art: shrink the picture, pick its best 256 colours, and dither it onto
-//! them (Floyd-Steinberg). That's where the slightly grainy, lofi feel of berry's covers comes from.
-//! The palette comes from the cover itself, so it keeps its own colours.
-//!
-//! The terminal writes the result out as Sixel; anything else (the Android app, later) can take it
-//! as plain RGBA with `to_rgba` and show it scaled up without smoothing, so the pixels stay crisp.
-
 use color_quant::NeuQuant;
 use image::imageops::FilterType;
 
@@ -78,6 +71,35 @@ fn dither(rgba: &[u8], w: usize, h: usize, nq: &NeuQuant) -> Vec<u8> {
     out
 }
 
+pub struct Mosaic {
+    pub cols: u16,
+    pub rows: u16,
+
+    pub cells: Vec<Option<([u8; 3], Option<[u8; 3]>)>>,
+}
+
+pub fn mosaic(bytes: &[u8], cols: u16, rows: u16) -> Option<Mosaic> {
+    if cols == 0 || rows == 0 { return None; }
+    let img = image::load_from_memory(bytes).ok()?.to_rgb8();
+    let scale = (cols as f32 / img.width() as f32).min(rows as f32 * 2.0 / img.height() as f32);
+    let w = ((img.width() as f32 * scale).round() as u32).clamp(1, cols as u32);
+    let h = (((img.height() as f32 * scale) / 2.0).round() as u32 * 2).clamp(2, rows as u32 * 2);
+    let small = image::imageops::resize(&img, w, h, FilterType::Triangle);
+    let (left, top) = ((cols as u32 - w) / 2, (rows as u32 * 2 - h) / 4);
+    let px = |x: u32, y: u32| small.get_pixel(x, y).0;
+    let mut cells = Vec::with_capacity(cols as usize * rows as usize);
+    for r in 0..rows as u32 {
+        for c in 0..cols as u32 {
+            let inside = r >= top && c >= left && c - left < w && (r - top) * 2 < h;
+            cells.push(inside.then(|| {
+                let (x, y) = (c - left, (r - top) * 2);
+                (px(x, y), (y + 1 < h).then(|| px(x, y + 1)))
+            }));
+        }
+    }
+    Some(Mosaic { cols, rows, cells })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +117,31 @@ mod tests {
         assert!(q.indices.iter().all(|&i| (i as usize) < q.palette.len() / 3));
         assert_eq!(q.to_rgba().len(), 120 * 80 * 4);
         assert!(quantize(b"not an image", 10, 10).is_none());
+    }
+
+    fn png(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb(f(x, y)));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn mosaic_of_a_square_cover() {
+        // top half red, bottom half blue, in a 20 by 10 cell box: 20 by 20 pixels, filling it
+        let m = mosaic(&png(100, 100, |_, y| if y < 50 { [255, 0, 0] } else { [0, 0, 255] }), 20, 10).unwrap();
+        assert_eq!(m.cells.len(), 200);
+        assert!(m.cells.iter().all(|c| c.is_some()));
+        assert_eq!(m.cells[0], Some(([255, 0, 0], Some([255, 0, 0]))));
+        assert_eq!(m.cells[199], Some(([0, 0, 255], Some([0, 0, 255]))));
+    }
+
+    #[test]
+    fn mosaic_of_a_wide_picture_in_a_square_box() {
+        // 16:9 in a 20x10 box: 20 wide, about 11 pixels (6 cells) tall, centred, blank rows around it
+        let m = mosaic(&png(160, 90, |_, _| [0, 200, 0]), 20, 10).unwrap();
+        let filled: Vec<usize> = (0..10).filter(|r| m.cells[r * 20].is_some()).collect();
+        assert_eq!(filled, vec![2, 3, 4, 5, 6, 7]);
+        assert!(mosaic(b"not an image", 20, 10).is_none());
     }
 }

@@ -80,8 +80,34 @@ pub fn sixel(ink: (u8, u8, u8), left: usize, top: usize) -> String {
     s
 }
 
-/// Ask the terminal for its text colour (OSC 10), so the headphones can match the theme.
-/// Called before the interface starts; gives up after a moment if the terminal doesn't answer.
+pub fn terminal_has_sixel() -> Option<bool> {
+    use crossterm::event::{self, Event, KeyCode};
+    use crossterm::terminal;
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    terminal::enable_raw_mode().ok()?;
+    let mut out = std::io::stdout();
+    let _ = write!(out, "\x1b[c");
+    let _ = out.flush();
+    // the answer arrives as typed input, like "[?61;4;6;7;14;21;22c"
+    let mut got = String::new();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(300) && !(got.contains('?') && got.ends_with('c')) {
+        if event::poll(Duration::from_millis(20)).unwrap_or(false) {
+            if let Ok(Event::Key(k)) = event::read() {
+                if let KeyCode::Char(c) = k.code { got.push(c); }
+            }
+        }
+    }
+    while event::poll(Duration::from_millis(30)).unwrap_or(false) {
+        let _ = event::read();
+    }
+    let _ = terminal::disable_raw_mode();
+    let answer = got.rsplit_once('?').map(|(_, a)| a.trim_end_matches('c').to_string())?;
+    Some(answer.split(';').any(|p| p.trim() == "4"))
+}
+
 pub fn terminal_text_colour() -> Option<(u8, u8, u8)> {
     use crossterm::event::{self, Event, KeyCode};
     use crossterm::terminal;

@@ -66,11 +66,11 @@ pub enum Repeat { Off, All, One }
 /// Commands the `:` line knows, for Tab completion and the hints shown while typing.
 #[cfg(not(feature = "youtube"))]
 pub const COMMANDS: &[&str] = &[
-    "clear", "folder", "help", "icons", "lyrics", "quit", "repeat", "rescan", "save", "seek", "shuffle", "video", "volume",
+    "art", "clear", "folder", "help", "icons", "lyrics", "quit", "repeat", "rescan", "save", "seek", "shuffle", "video", "volume",
 ];
 #[cfg(feature = "youtube")]
 pub const COMMANDS: &[&str] = &[
-    "clear", "folder", "help", "icons", "library", "lyrics","quit", "repeat", "rescan", "save", "seek", "shuffle", "video", "volume", "youtube",
+    "art", "clear", "folder", "help", "icons", "library", "lyrics","quit", "repeat", "rescan", "save", "seek", "shuffle", "video", "volume", "youtube",
 ];
 
 /// The lists that can be sorted from the `o` menu.
@@ -243,6 +243,8 @@ pub struct App {
     pub toast_spots: Vec<Rect>, // where each toast's icon goes, filled in while drawing
     painted_spots: Vec<Rect>,   // where icons were last painted
     toast_icon: String,         // the icon as Sixel, headphones in the terminal's text colour
+    pub sixel: bool,
+    pub blocks: Option<((u16, u16), Vec<ratatui::text::Line<'static>>)>,
     stderr: Option<gag::BufferRedirect>,
     quit: bool,
 }
@@ -670,6 +672,23 @@ impl App {
                 let label = match self.repeat { Repeat::Off => "off", Repeat::All => "the whole queue", Repeat::One => "this song" };
                 self.toast(format!("repeat: {label}"));
             }
+            "art" => {
+                let mode = match arg {
+                    "auto" | "sixel" | "blocks" => arg,
+                    _ => return self.toast("usage: :art auto, :art sixel or :art blocks"),
+                };
+                library::save_setting("art", mode);
+                self.sixel = sixel_wanted(mode);
+                // whatever was on screen goes; the cover comes back in the new style
+                self.needs_clear = true;
+                self.blocks = None;
+                self.toast(match (mode, self.sixel) {
+                    ("auto", true) => "covers: Sixel (your terminal supports it)",
+                    ("auto", false) => "covers: blocks (your terminal doesn't do Sixel)",
+                    (_, true) => "covers: Sixel",
+                    _ => "covers: blocks",
+                });
+            }
             "icons" => {
                 match arg {
                     "nerd" => self.nerd_icons = true,
@@ -892,11 +911,10 @@ impl App {
         self.show_new_cover();
     }
 
-    /// Swap in self.cover. The box stays where it is, so painting blanks it and draws over it,
-    /// no full-screen clear needed.
     fn show_new_cover(&mut self) {
         self.cover_wide = self.cover.as_deref().is_some_and(is_wide);
         self.art_cache.clear();
+        self.blocks = None;
         self.art_area = Rect::default();
         self.art_dirty = true;
     }
@@ -969,10 +987,8 @@ impl App {
         }
     }
 
-    /// Called after every draw. When the cover box moves or resizes (switching between the queue
-    /// and the other tabs, or resizing the window), wipe the old copy and paint it in the new spot.
-    /// Each size is encoded once per song, so going back and forth between tabs doesn't re-encode.
     fn update_art(&mut self) {
+        if !self.sixel { return; } // block covers are drawn with the rest of the screen
         let area = self.cover_area;
         if area == self.art_area { return; }
         // the box moved or changed shape since an image was last painted: the old image could be
@@ -1204,6 +1220,7 @@ fn complete(line: &str) -> String {
             options = match cmd {
                 "repeat" => vec!["off", "all", "one"],
                 "icons" => vec!["nerd", "plain"],
+                "art" => vec!["auto", "blocks", "sixel"],
                 _ => return line.to_string(),
             };
             (format!("{cmd} "), arg)
@@ -1243,6 +1260,14 @@ fn is_wide(bytes: &[u8]) -> bool {
         .ok()
         .and_then(|r| r.into_dimensions().ok())
         .is_some_and(|(w, h)| w * 10 > h * 13)
+}
+
+fn sixel_wanted(mode: &str) -> bool {
+    match mode {
+        "sixel" => true,
+        "blocks" => false,
+        _ => icon::terminal_has_sixel().unwrap_or(false),
+    }
 }
 
 fn default_device_name() -> String {
@@ -1318,7 +1343,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
         app.update_art();
         // a toast icon went away or moved: it could be stranded on cells that didn't change and
         // so won't be redrawn, and only a full redraw is sure to remove an image
-        if app.painted_spots.iter().any(|s| !app.toast_spots.contains(s)) {
+        if app.sixel && app.painted_spots.iter().any(|s| !app.toast_spots.contains(s)) {
             app.needs_clear = true;
         }
         if app.needs_clear {
@@ -1328,7 +1353,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
             app.art_dirty = true;
             app.art_painted = Rect::default(); // the clear took the old image with it
         }
-        if app.art_dirty {
+        if app.art_dirty && app.sixel {
             paint_art(app)?;
             app.art_dirty = false;
             app.art_painted = app.cover_area;
@@ -1337,9 +1362,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
         if let Some(frame) = video::frame(app) {
             paint_frame(app, &frame)?;
         }
-        // toast icons are see-through, so anything redrawn underneath would cut into them:
-        // repaint them every frame while toasts are up (they're tiny)
-        paint_toast_icons(app)?;
+        if app.sixel { paint_toast_icons(app)?; }
         app.painted_spots = app.toast_spots.clone();
         write!(io::stdout(), "\x1b[?2026l")?;
         io::stdout().flush()?;
@@ -1388,6 +1411,7 @@ fn main() -> io::Result<()> {
     let (stream, handle) = OutputStream::try_default().map_err(io::Error::other)?;
     let sink = Sink::try_new(&handle).map_err(io::Error::other)?;
     let first = || ListState::default().with_selected(Some(0));
+    let sixel = sixel_wanted(&library::setting("art").unwrap_or_default());
     let mut app = App {
         albums,
         artists,
@@ -1464,6 +1488,8 @@ fn main() -> io::Result<()> {
         toast_spots: Vec::new(),
         painted_spots: Vec::new(),
         toast_icon: icon::sixel(icon::terminal_text_colour().unwrap_or(icon::FALLBACK_INK), 4, 14),
+        sixel,
+        blocks: None,
         stderr: if std::env::var_os("BERRY_DEBUG").is_some() { None } else { gag::BufferRedirect::stderr().ok() },
         quit: false,
     };

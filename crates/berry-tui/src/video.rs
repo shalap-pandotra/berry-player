@@ -51,12 +51,8 @@ pub fn ffmpeg_available() -> bool {
     cmd.status().is_ok()
 }
 
-/// Background programs shouldn't flash a console window up on Windows (lives in berry-core now).
 pub use berry_core::no_window;
 
-/// Video's own log, always kept (it's small: a few lines per video), so when a video fails the
-/// reason's already written down: %LOCALAPPDATA%\berry\video.log. Trimmed to its most recent part
-/// once it grows past about 400 KB.
 pub fn log(line: &str) {
     let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let path = base.join("berry").join("video.log");
@@ -77,6 +73,9 @@ pub fn log(line: &str) {
 
 /// `:video`: the picture for videos, on or off (remembered).
 pub fn toggle(app: &mut App) {
+    if !app.video.on && !app.sixel {
+        return app.toast("video needs a terminal that shows Sixel pictures (like Windows Terminal 1.22 or newer)");
+    }
     if !app.video.on && !ffmpeg_available() {
         return app.toast("video needs ffmpeg installed (videos still play as sound without it)");
     }
@@ -127,7 +126,7 @@ fn playing_video(app: &App) -> Option<(String, From)> {
 
 /// The frame to paint now, as Sixel, or None if nothing new is due. Called once per loop.
 pub fn frame(app: &mut App) -> Option<String> {
-    let wanted = if app.video.on { playing_video(app) } else { None };
+    let wanted = if app.video.on && app.sixel { playing_video(app) } else { None };
     // nothing to show, or something's drawn over the cover box
     let covered = app.help.is_some() || app.picker.is_some() || app.prompt.is_some() || app.chooser.is_some() || app.menu.is_some();
     let Some((key, from)) = wanted else {
