@@ -229,7 +229,21 @@ fn draw_blocks(f: &mut Frame, app: &mut App) {
     }
 }
 
-/// Height of the small cover in the bottom bar
+fn now_playing_title(app: &App) -> String {
+    if !app.nerd_icons { return " now playing ".into(); }
+    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    if app.playing().is_none() || app.waiting { return format!(" {} ", "▁".repeat(8)); }
+    let t = (app.sink.get_pos().as_secs_f64() * 8.0).floor() / 8.0;
+    let bars: String = (0..8)
+        .map(|i| {
+            let i = i as f64;
+            let h = 0.5 + 0.3 * (t * (2.1 + i * 0.37) + i * 1.3).sin() + 0.2 * (t * (5.3 + i * 0.61) + i * 0.7).sin();
+            BARS[(h.clamp(0.0, 1.0) * 7.0).round() as usize]
+        })
+        .collect();
+    format!(" {bars} ")
+}
+
 const BAR_ROWS: u16 = 10;
 
 fn draw_now_bar(f: &mut Frame, app: &mut App, area: Rect) {
@@ -240,7 +254,7 @@ fn draw_now_bar(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_widget(cover_block, cover);
     draw_blocks(f, app);
 
-    let block = Block::bordered().title(" now playing ").padding(Padding::horizontal(1));
+    let block = Block::bordered().title(now_playing_title(app)).padding(Padding::horizontal(1));
     let inner = block.inner(info);
     f.render_widget(block, info);
     draw_track_info(f, app, inner);
@@ -648,7 +662,7 @@ fn draw_search(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_now_playing(f: &mut Frame, app: &mut App, area: Rect) {
-    let block = Block::bordered().title(" now playing ");
+    let block = Block::bordered().title(now_playing_title(app));
     let inner = block.inner(area);
     f.render_widget(block, area);
 

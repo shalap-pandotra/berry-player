@@ -1366,9 +1366,10 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
         app.painted_spots = app.toast_spots.clone();
         write!(io::stdout(), "\x1b[?2026l")?;
         io::stdout().flush()?;
-        // (every 200ms otherwise, which also keeps a long title's ribbon moving)
+        
         let wait = if app.preview_pending.is_some() { 50 } else { 200 };
         let wait = if video::active(app) { 15 } else { wait }; // video needs a quick eye on the clock
+        let wait = if app.nerd_icons && app.current.is_some() && !app.sink.is_paused() { wait.min(125) } else { wait };
         if event::poll(Duration::from_millis(wait))? {
             match event::read()? {
                 Event::Key(k) if k.kind == KeyEventKind::Press => app.key(k),
