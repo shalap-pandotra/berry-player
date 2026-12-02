@@ -1,5 +1,3 @@
-//! The playlists tab, the picker and the prompts: berry's side of playlists. The playlists
-//! themselves (reading and writing the .m3u files) live in berry-core.
 
 use crate::library::Track;
 use crate::playlist::{load_all, path_key, Playlist};
@@ -148,6 +146,7 @@ impl App {
             KeyCode::Enter => {
                 let Some(Prompt { kind, text }) = self.prompt.take() else { return };
                 match kind {
+                    PromptKind::NewTheme => self.new_theme(&text),
                     PromptKind::NewPlaylist(songs) => self.new_playlist(&text, &songs),
                     PromptKind::Rename(i) => match self.playlists[i].rename(&text) {
                         Ok(()) => {

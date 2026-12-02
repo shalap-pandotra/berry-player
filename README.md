@@ -10,7 +10,7 @@ berry plays your local music library inside Windows Terminal: browse by album or
 
 ## Features
 
-- Album covers drawn in the terminal (via Sixel), previewed as you browse
+- Album covers drawn in the terminal (via Sixel, or with block characters in terminals without it)
 - Albums, artists, and search tabs, plus a queue you can reorder
 - Live search across artists, albums, and songs
 - Sorting by title, artist, year, or recently added, remembered between launches
@@ -18,14 +18,14 @@ berry plays your local music library inside Windows Terminal: browse by album or
 - Lyrics from your files' tags, or synced .lrc files
 - Plays MP3, FLAC, Opus, OGG, M4A/AAC, WAV, and AIFF
 - Keyboard driven, with Vim-style keys
-- Uses your terminal's colors, so it matches whatever theme you run
+- Uses your terminal's colors, so it matches whatever theme you run, or your own themes: colors, icons, text formats and the whole layout, in plain text files that update as you save
 - Playlists, saved as .m3u files in your music folder so other players can read them too
 - Videos in your music folder play too, and with :video on (and ffmpeg installed), their picture plays in the cover box
 
 ## Requirements
 
 - Windows 10 or 11
-- **Windows Terminal 1.22 or newer.** That's the version that added Sixel image support; on older versions berry still works, just without covers.
+- **Windows Terminal 1.22 or newer** for full-quality covers and video. That's the version that added Sixel image support; on older versions (or other terminals) berry draws covers with block characters instead, and videos play as audio only.
 - That's it. berry works with any font. If your terminal uses a [Nerd Font](https://www.nerdfonts.com/), you can swap the playback controls for its nicer icons with `:icons nerd` (see Commands).
 - Optional: [ffmpeg](https://ffmpeg.org). With it, berry plays practically any audio or video format (surround sound, Dolby, DTS, WMA, AVI and more), and :video shows videos' picture.
 ## Install
@@ -112,11 +112,19 @@ Press `:` to open the command line. Tab completes, Up and Down bring back earlie
 | `:icons nerd` | use Nerd Font icons for the playback controls (`:icons plain` to switch back) |
 | `:save mix` | save current queue as playlist |
 | `:video` | show videos |
+| `:art blocks` | how covers are drawn: `auto` (the default), `sixel` or `blocks` |
+| `:theme` | pick a theme (`:theme name` switches, `:theme new name` makes one, `:theme off` goes back to berry's own look) |
 | `:help` | show the keys |
 | `:q` | quit |
 | `:lyrics` | show or hide the lyrics |
 
-berry remembers your sorts, your music folder, and your icon choice between launches.
+berry remembers your sorts, your music folder, your icon choice and your theme between launches.
+
+## Themes
+
+Themes live in `%LOCALAPPDATA%\berry\themes`, one `.ron` file each, named after the file. `:theme new cottage` (or `berry --theme cottage` from the terminal) makes one from the default theme. Every option is written out with comments, so you can open it and start changing things. berry picks up changes every time you save, and if you make a mistake it tells you the line and keeps the theme you had.
+
+A theme can change colors and text styles, the symbols and icons, how songs are written out (`{title} · {artist}` and so on), and the layout: which boxes go where on each screen, their sizes, borders and titles.
 
 ## Troubleshooting
 

@@ -129,6 +129,7 @@ pub struct Chooser {
 
 /// A small question in the middle of the screen: a name to type, or a yes/no.
 pub enum PromptKind {
+    NewTheme,
     NewPlaylist(Vec<PathBuf>), // with the songs to put in it
     Rename(usize),
     Delete(usize),
@@ -673,10 +674,11 @@ impl App {
                 let label = match self.repeat { Repeat::Off => "off", Repeat::All => "the whole queue", Repeat::One => "this song" };
                 self.toast(format!("repeat: {label}"));
             }
-            "theme" => match theme::create() {
-                Ok((p, true)) => self.toast(format!("made your theme file: {} (edit it and save, berry updates as you go)", p.display())),
-                Ok((p, false)) => self.toast(format!("your theme file: {}", p.display())),
-                Err(e) => self.toast(e),
+            "theme" => match arg.split_once(' ').map_or((arg, ""), |(a, b)| (a, b.trim())) {
+                ("", _) => self.choose_theme(),
+                ("new", name) if !name.is_empty() => self.new_theme(name),
+                ("off", "") => self.use_theme(None),
+                _ => self.use_theme(Some(arg)),
             },
             "art" => {
                 let mode = match arg {
@@ -870,7 +872,55 @@ impl App {
     fn chosen(&mut self, purpose: &'static str, choice: usize) {
         #[cfg(feature = "youtube")]
         if purpose.starts_with("yt.") { return youtube::chosen(self, purpose, choice); }
-        let _ = (purpose, choice);
+        if purpose == "theme" {
+            // the themes, then berry's own look, then a new one (as in choose_theme)
+            let themes = theme::list();
+            match choice.cmp(&themes.len()) {
+                std::cmp::Ordering::Less => self.use_theme(Some(&themes[choice])),
+                std::cmp::Ordering::Equal => self.use_theme(None),
+                std::cmp::Ordering::Greater => self.prompt = Some(Prompt { kind: PromptKind::NewTheme, text: String::new() }),
+            }
+        }
+    }
+
+    /// `:theme`: a popup of your themes (the one in use marked), berry's own look, and a new one.
+    fn choose_theme(&mut self) {
+        let themes = theme::list();
+        let current = theme::active();
+        let mut options: Vec<(String, String)> =
+            themes.iter().map(|t| (t.clone(), if current.as_deref() == Some(t.as_str()) { "in use".into() } else { String::new() })).collect();
+        options.push(("berry's own look".into(), if current.is_none() { "in use".into() } else { "no theme".into() }));
+        options.push(("+ new theme".into(), "made from the default, to change".into()));
+        let at = current.and_then(|c| themes.iter().position(|t| *t == c)).unwrap_or(themes.len());
+        self.chooser = Some(Chooser { title: "theme".into(), options, state: ListState::default().with_selected(Some(at)), purpose: "theme" });
+    }
+
+    /// Switch to a theme (None: berry's own look); a theme with a mistake stays unused, and says why.
+    fn use_theme(&mut self, name: Option<&str>) {
+        match theme::switch(name) {
+            Ok(()) => {
+                self.needs_clear = true;
+                self.blocks = None;
+                self.toast(match name {
+                    Some(n) => format!("theme: {n}"),
+                    None => "berry's own look".into(),
+                });
+            }
+            Err(e) => self.toast(e),
+        }
+    }
+
+    /// Make a theme from the default and switch to it, so changes to its file show as you save.
+    fn new_theme(&mut self, name: &str) {
+        let name = name.trim();
+        match theme::create(name) {
+            Ok((p, made)) => {
+                self.use_theme(Some(name));
+                let what = if made { "made" } else { "already had" };
+                self.toast(format!("{what} the theme \"{name}\": {} (edit it and save, berry updates as you go)", p.display()));
+            }
+            Err(e) => self.toast(e),
+        }
     }
 
     fn toggle_lyrics(&mut self) {
@@ -1229,6 +1279,7 @@ impl App {
 /// Tab completion for the command line: finish a command name (or `repeat`/`icons` options) as far
 /// as it's unambiguous.
 fn complete(line: &str) -> String {
+    let themes = theme::list();
     let options: Vec<&str>;
     let (head, word) = match line.split_once(' ') {
         Some((cmd, arg)) => {
@@ -1236,6 +1287,7 @@ fn complete(line: &str) -> String {
                 "repeat" => vec!["off", "all", "one"],
                 "icons" => vec!["nerd", "plain"],
                 "art" => vec!["auto", "blocks", "sixel"],
+                "theme" => themes.iter().map(String::as_str).chain(["new", "off"]).collect(),
                 _ => return line.to_string(),
             };
             (format!("{cmd} "), arg)
@@ -1248,7 +1300,7 @@ fn complete(line: &str) -> String {
     let matches: Vec<&str> = options.into_iter().filter(|o| o.starts_with(word)).collect();
     match matches.as_slice() {
         [] => line.to_string(),
-        [only] => format!("{head}{only}{}", if head.is_empty() && matches!(*only, "volume" | "seek" | "folder" | "repeat" | "icons") { " " } else { "" }),
+        [only] => format!("{head}{only}{}", if head.is_empty() && matches!(*only, "volume" | "seek" | "folder" | "repeat" | "icons" | "theme") { " " } else { "" }),
         many => {
             // as far as all the matches agree
             let first = many[0];

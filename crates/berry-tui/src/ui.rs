@@ -1,3 +1,4 @@
+
 use crate::{App, Help, Hit, PromptKind, Repeat, SortTarget, Tab, COMMANDS};
 use ratatui::{
     layout::{Constraint, Layout, Rect},
@@ -146,6 +147,10 @@ fn draw_prompt(f: &mut Frame, app: &App) {
             format!("new playlist with {} song{}", songs.len(), if songs.len() == 1 { "" } else { "s" }),
             Line::from(vec![Span::styled("name: ", dim()), Span::raw(prompt.text.clone()), cursor()]),
         ),
+        PromptKind::NewTheme => (
+            "new theme, made from the default".to_string(),
+            Line::from(vec![Span::styled("name: ", dim()), Span::raw(prompt.text.clone()), cursor()]),
+        ),
         PromptKind::Rename(_) => (
             "rename playlist".to_string(),
             Line::from(vec![Span::styled("name: ", dim()), Span::raw(prompt.text.clone()), cursor()]),
@@ -179,56 +184,94 @@ fn draw_command_line(f: &mut Frame, app: &App) {
     f.render_widget(Paragraph::new(Line::from(spans)), bar);
 }
 
+/// The screen, as the theme lays it out: the home layout on the queue tab, browse everywhere
+/// else (YouTube mode included). Toasts, help and the sort menu float over the Content pane.
 fn draw_screen(f: &mut Frame, app: &mut App) {
     #[cfg(feature = "youtube")]
-    #[cfg(feature = "youtube")]
-    if app.yt.active && app.yt.on_search {
-        let area = f.area();
-        let [tabs, body, bar] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(3), Constraint::Length(BAR_ROWS + 2)]).areas(area);
-        draw_tabs(f, app, tabs);
-        if app.lyrics_shown() { draw_lyrics(f, app, body) } else { crate::youtube::draw(f, app, body) }
-        // songs being fetched
-        if crate::youtube::has_fetches(app) {
-            let [main_bar, side] = Layout::horizontal([Constraint::Min(40), Constraint::Length(46)]).areas(bar);
-            draw_now_bar(f, app, main_bar);
-            crate::youtube::draw_fetches(f, app, side);
-        } else {
-            draw_now_bar(f, app, bar);
+    let yt = app.yt.active && app.yt.on_search;
+    #[cfg(not(feature = "youtube"))]
+    let yt = false;
+    let th = theme::get();
+    let layout = if !yt && app.shown_tab() == Tab::Queue { &th.theme.layouts.home } else { &th.theme.layouts.browse };
+    // no cover pane drawn this time means no cover
+    app.cover_area = Rect::default();
+    let mut content = None;
+    draw_pane(f, app, layout, f.area(), yt, &mut content);
+    let Some(body) = content else { return };
+    draw_toasts(f, app, body);
+    if let Some(which) = app.help { draw_help(f, body, which); }
+    if !yt { draw_sort_menu(f, app, body); }
+}
+
+fn draw_pane(f: &mut Frame, app: &mut App, pane: &theme::Pane, area: Rect, yt: bool, content: &mut Option<Rect>) {
+    use theme::Pane;
+    match pane {
+        Pane::Tabs => draw_tabs(f, app, area),
+        Pane::Content => {
+            *content = Some(area);
+            draw_content(f, app, area, yt);
         }
-        draw_toasts(f, app, body);
-        if let Some(which) = app.help { draw_help(f, body, which); }
-        return;
+        Pane::NowPlaying => draw_now_playing(f, app, area),
+        Pane::Cover => draw_cover_box(f, app, area),
+        Pane::Info => draw_info(f, app, area, yt),
+        Pane::Gap => {}
+        Pane::Split { direction, panes } => {
+            let across = *direction == theme::Direction::Across;
+            let (along, side) = if across { (area.width, area.height) } else { (area.height, area.width) };
+            // how long the cover needs to be along this split, given the other side
+            let wide = app.cover_wide;
+            let cover = || {
+                let inner = side.saturating_sub(2) as u32;
+                let n = match (across, wide) {
+                    (true, true) => inner * 32 / 9,
+                    (true, false) => inner * 2,
+                    (false, true) => inner * 9 / 32,
+                    (false, false) => inner / 2,
+                };
+                (n as u16).saturating_add(2)
+            };
+            let sizes: Vec<(theme::Size, Option<u16>, Option<u16>)> =
+                panes.iter().map(|p| (theme::size(&p.size).unwrap_or(theme::Size::Rest), p.min, p.max)).collect();
+            let lengths = theme::split_sizes(&sizes, along, cover);
+            let mut at = 0u16;
+            for (part, len) in panes.iter().zip(lengths) {
+                let rect = if across {
+                    Rect { x: area.x + at, y: area.y, width: len, height: area.height }
+                } else {
+                    Rect { x: area.x, y: area.y + at, width: area.width, height: len }
+                };
+                at += len;
+                if rect.width == 0 || rect.height == 0 { continue; }
+                // a box around it, if the theme asks
+                let rect = if part.border {
+                    let block = match &part.title {
+                        Some(t) => bordered().title(format!(" {t} ")),
+                        None => bordered(),
+                    };
+                    let inner = block.inner(rect);
+                    f.render_widget(block, rect);
+                    inner
+                } else {
+                    rect
+                };
+                draw_pane(f, app, &part.pane, rect, yt, content);
+            }
+        }
     }
-    let area = f.area();
-    if app.shown_tab() == Tab::Queue {
-        // home
-        let right_w = ((area.width as u32 * 2 / 5) as u16).clamp(28, 64).min(area.width.saturating_sub(30));
-        let [left, right] = Layout::horizontal([Constraint::Min(30), Constraint::Length(right_w)]).areas(area);
-        let [tabs, _, body] =
-        Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(3)]).areas(left);
-        draw_tabs(f, app, tabs);
-        if app.lyrics_shown() { draw_lyrics(f, app, body) } else { draw_queue(f, app, body) }
-        draw_now_playing(f, app, right);
-        draw_toasts(f, app, body);
-        if let Some(which) = app.help { draw_help(f, body, which); }
-        draw_sort_menu(f, app, body);
-    } else {
-        // browsing: the lists get the full width, with a compact now playing bar along the bottom
-        let [tabs, body, bar] =
-        Layout::vertical([Constraint::Length(1), Constraint::Min(3), Constraint::Length(BAR_ROWS + 2)]).areas(area);
-        draw_tabs(f, app, tabs);
-        match app.shown_tab() {
-            _ if app.lyrics_shown() => draw_lyrics(f, app, body),
-            Tab::Albums => draw_albums(f, app, body),
-            Tab::Artists => draw_artists(f, app, body),
-            Tab::Playlists => draw_playlists(f, app, body),
-            _ => draw_search(f, app, body),
-        }
-        draw_now_bar(f, app, bar);
-        draw_toasts(f, app, body);
-        if let Some(which) = app.help { draw_help(f, body, which); }
-        draw_sort_menu(f, app, body);
+}
+
+/// Whatever the tab shows: lyrics if they're open, YouTube mode's page, or the tab's lists.
+fn draw_content(f: &mut Frame, app: &mut App, area: Rect, yt: bool) {
+    if app.lyrics_shown() { return draw_lyrics(f, app, area); }
+    #[cfg(feature = "youtube")]
+    if yt { return crate::youtube::draw(f, app, area); }
+    let _ = yt;
+    match app.shown_tab() {
+        Tab::Queue => draw_queue(f, app, area),
+        Tab::Albums => draw_albums(f, app, area),
+        Tab::Artists => draw_artists(f, app, area),
+        Tab::Playlists => draw_playlists(f, app, area),
+        _ => draw_search(f, app, area),
     }
 }
 
@@ -314,19 +357,30 @@ fn song_lines(t: &berry_core::library::Track) -> Vec<Line<'static>> {
     theme::get().now_playing.iter().filter_map(|(format, style)| theme::fill(format, |k| detail(t, k)).map(|s| Line::styled(s, *style))).collect()
 }
 
-const BAR_ROWS: u16 = 10;
 
-fn draw_now_bar(f: &mut Frame, app: &mut App, area: Rect) {
-    let cover_cols = if app.cover_wide { (BAR_ROWS as u32 * 32 / 9) as u16 } else { BAR_ROWS * 2 };
-    let [cover, info] = Layout::horizontal([Constraint::Length(cover_cols + 2), Constraint::Min(20)]).areas(area);
+/// The cover in a box of its own, filling the pane.
+fn draw_cover_box(f: &mut Frame, app: &mut App, area: Rect) {
     let cover_block = bordered().border_style(theme::get().cover_border);
-    app.cover_area = cover_block.inner(cover);
-    f.render_widget(cover_block, cover);
+    app.cover_area = cover_block.inner(area);
+    f.render_widget(cover_block, area);
     draw_blocks(f, app);
+}
 
+/// The song, progress and controls, in a box titled like the big now playing box. In YouTube
+/// mode, songs being downloaded take the right of it.
+fn draw_info(f: &mut Frame, app: &mut App, area: Rect, yt: bool) {
+    #[cfg(feature = "youtube")]
+    let area = if yt && crate::youtube::has_fetches(app) {
+        let [main, side] = Layout::horizontal([Constraint::Min(20), Constraint::Length(46)]).areas(area);
+        crate::youtube::draw_fetches(f, app, side);
+        main
+    } else {
+        area
+    };
+    let _ = yt;
     let block = bordered().title(now_playing_title(app)).padding(Padding::horizontal(1));
-    let inner = block.inner(info);
-    f.render_widget(block, info);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
     draw_track_info(f, app, inner);
 }
 
@@ -825,12 +879,18 @@ fn draw_track_info(f: &mut Frame, app: &App, info: Rect) {
         keys_end = start + kw;
         at += iw + gap;
     }
-    match app.repeat {
-        Repeat::Off => {}
-        Repeat::All => icons.push_str(&format!("   {}", ic.repeat_all)),
-        Repeat::One => icons.push_str(&format!("   {}", ic.repeat_one)),
+    // repeat and shuffle, each only if it fits whole (a narrow box drops them rather than cut them)
+    let room = controls.width as usize;
+    let mut icons = icons.trim_end().to_string();
+    let repeat = match app.repeat {
+        Repeat::Off => None,
+        Repeat::All => Some(&ic.repeat_all),
+        Repeat::One => Some(&ic.repeat_one),
+    };
+    let shuffled = app.unshuffled.is_some().then_some(&ic.shuffled);
+    for label in [repeat, shuffled].into_iter().flatten() {
+        if width(&icons) + 3 + width(label) <= room { icons.push_str(&format!("   {label}")); }
     }
-    if app.unshuffled.is_some() { icons.push_str(&format!("   {}", ic.shuffled)); }
     f.render_widget(Paragraph::new(vec![Line::raw(icons.trim_end().to_string()), Line::styled(keys.trim_end().to_string(), dim())]), controls);
 }
 
@@ -1031,7 +1091,7 @@ fn draw_help(f: &mut Frame, area: Rect, which: Help) {
                 (":rescan", "reread the current folder"),
                 (":icons nerd", "Nerd Font control icons (:icons plain to undo)"),
                 (":art blocks", "covers in blocks, for terminals without Sixel (auto / sixel)"),
-                (":theme", "make your theme file (if needed) and show where it is"),
+                (":theme", "pick a theme (:theme name to switch, :theme new name to make one)"),
                 (":help", "this list"),
                 (":q", "quit"),
                 ("", ""),

@@ -4,7 +4,7 @@ resolver = "2"
 
 # shared by both crates: bump the version here and both follow
 [workspace.package]
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 
 # profiles only count in the workspace file, so the release settings live here

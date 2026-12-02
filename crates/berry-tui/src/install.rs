@@ -13,18 +13,25 @@ pub fn handle_flags() -> bool {
         Some("--install") => install(),
         Some("--uninstall") => uninstall(),
         Some("--version" | "-V") => println!("berry {}", env!("CARGO_PKG_VERSION")),
-        Some("--theme") => match crate::theme::create() {
-            Ok((p, true)) => println!("file created:\n  {}\nberry picks up changes as you edit", p.display()),
-            Ok((p, false)) => println!("file already exists:\n  {}", p.display()),
-            Err(e) => eprintln!("{e}"),
-        },
+        Some("--theme") => {
+            let name = std::env::args().nth(2).unwrap_or_else(|| "theme".into());
+            match crate::theme::create(&name) {
+                Ok((p, made)) => {
+                    // the first theme you make is the one berry uses
+                    if crate::theme::active().is_none() { let _ = crate::theme::switch(Some(&name)); }
+                    let what = if made { "theme created" } else { "theme already exists" };
+                    println!("{what}:\n  {}\nswitch themes with :theme in berry; it picks up changes as you edit", p.display());
+                }
+                Err(e) => eprintln!("{e}"),
+            }
+        }
         Some("--help" | "-h") => println!(
             "berry {}: a terminal music player\n\n\
-             usage:\n  berry               play from your Music folder (or the last one opened with :folder)\n  \
-             berry <folder>      play from that folder\n  berry --install     copy berry somewhere permanent and add it to your PATH\n  \
-             berry --uninstall   undo --install (your library cache and settings stay)\n  \
-             berry --theme       create theme file (if it doesn't exist already) and say where it is\n  berry --version
-             inside berry, ? shows the keys and :help the commands",
+                usage:\n  berry               play from your Music folder (or the last one opened with :folder)\n  \
+                berry <folder>      play from that folder\n  berry --install     copy berry somewhere permanent and add it to your PATH\n  \
+                berry --uninstall   undo --install (your library cache and settings stay)\n  \
+                berry --theme name  create a theme (if it doesn't exist already) and say where it is
+                inside berry, ? shows the keys and :help the commands",
             env!("CARGO_PKG_VERSION")
         ),
         _ => return false,
