@@ -1,9 +1,3 @@
-//! `berry --install` and `berry --uninstall`: copy berry somewhere permanent and put it on your
-//! PATH (just for you, no admin needed), or undo both. Also `--version` and `--help`.
-//!
-//! PATH is edited straight in the registry, the way Windows' own settings dialog does it, keeping
-//! every existing entry byte for byte (the quick PowerShell way can flatten `%USERPROFILE%`-style
-//! entries into fixed paths and break other programs).
 
 use std::path::{Path, PathBuf};
 
@@ -19,11 +13,17 @@ pub fn handle_flags() -> bool {
         Some("--install") => install(),
         Some("--uninstall") => uninstall(),
         Some("--version" | "-V") => println!("berry {}", env!("CARGO_PKG_VERSION")),
+        Some("--theme") => match crate::theme::create() {
+            Ok((p, true)) => println!("file created:\n  {}\nberry picks up changes as you edit", p.display()),
+            Ok((p, false)) => println!("file already exists:\n  {}", p.display()),
+            Err(e) => eprintln!("{e}"),
+        },
         Some("--help" | "-h") => println!(
             "berry {}: a terminal music player\n\n\
              usage:\n  berry               play from your Music folder (or the last one opened with :folder)\n  \
              berry <folder>      play from that folder\n  berry --install     copy berry somewhere permanent and add it to your PATH\n  \
-             berry --uninstall   undo --install (your library cache and settings stay)\n  berry --version\n\n\
+             berry --uninstall   undo --install (your library cache and settings stay)\n  \
+             berry --theme       create theme file (if it doesn't exist already) and say where it is\n  berry --version
              inside berry, ? shows the keys and :help the commands",
             env!("CARGO_PKG_VERSION")
         ),

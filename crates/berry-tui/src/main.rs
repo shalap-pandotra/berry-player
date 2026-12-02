@@ -4,6 +4,7 @@ mod install;
 use berry_core::{library, lyrics, playlist};
 mod playlist_ui;
 mod sixel;
+mod theme;
 mod video;
 #[cfg(feature = "youtube")]
 mod youtube;
@@ -66,11 +67,11 @@ pub enum Repeat { Off, All, One }
 /// Commands the `:` line knows, for Tab completion and the hints shown while typing.
 #[cfg(not(feature = "youtube"))]
 pub const COMMANDS: &[&str] = &[
-    "art", "clear", "folder", "help", "icons", "lyrics", "quit", "repeat", "rescan", "save", "seek", "shuffle", "video", "volume",
+    "art", "clear", "folder", "help", "icons", "lyrics", "quit", "repeat", "rescan", "save", "seek", "shuffle", "theme", "video", "volume",
 ];
 #[cfg(feature = "youtube")]
 pub const COMMANDS: &[&str] = &[
-    "art", "clear", "folder", "help", "icons", "library", "lyrics","quit", "repeat", "rescan", "save", "seek", "shuffle", "video", "volume", "youtube",
+    "art", "clear", "folder", "help", "icons", "library", "lyrics","quit", "repeat", "rescan", "save", "seek", "shuffle", "video", "theme", "volume", "youtube",
 ];
 
 /// The lists that can be sorted from the `o` menu.
@@ -672,6 +673,11 @@ impl App {
                 let label = match self.repeat { Repeat::Off => "off", Repeat::All => "the whole queue", Repeat::One => "this song" };
                 self.toast(format!("repeat: {label}"));
             }
+            "theme" => match theme::create() {
+                Ok((p, true)) => self.toast(format!("made your theme file: {} (edit it and save, berry updates as you go)", p.display())),
+                Ok((p, false)) => self.toast(format!("your theme file: {}", p.display())),
+                Err(e) => self.toast(e),
+            },
             "art" => {
                 let mode = match arg {
                     "auto" | "sixel" | "blocks" => arg,
@@ -1187,6 +1193,15 @@ impl App {
     }
 
     fn tick(&mut self) {
+        match theme::reload_if_changed() {
+            Some(Ok(())) => {
+                self.needs_clear = true;
+                self.blocks = None;
+                self.toast("theme updated");
+            }
+            Some(Err(e)) => self.toast(e),
+            None => {}
+        }
         #[cfg(feature = "youtube")]
         youtube::tick(self);
         self.load_lyrics();
@@ -1369,7 +1384,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
         
         let wait = if app.preview_pending.is_some() { 50 } else { 200 };
         let wait = if video::active(app) { 15 } else { wait }; // video needs a quick eye on the clock
-        let wait = if app.nerd_icons && app.current.is_some() && !app.sink.is_paused() { wait.min(125) } else { wait };
+        let wait = if theme::get().animated(app.nerd_icons) && app.current.is_some() && !app.sink.is_paused() { wait.min(125) } else { wait };
         if event::poll(Duration::from_millis(wait))? {
             match event::read()? {
                 Event::Key(k) if k.kind == KeyEventKind::Press => app.key(k),
@@ -1494,6 +1509,7 @@ fn main() -> io::Result<()> {
         stderr: if std::env::var_os("BERRY_DEBUG").is_some() { None } else { gag::BufferRedirect::stderr().ok() },
         quit: false,
     };
+    if let Err(e) = theme::load() { app.toast(e); }
     if !install::on_path() && library::setting("install_hint").is_none() {
         app.toast("tip: quit and run berry --install to start berry from any terminal");
         library::save_setting("install_hint", "shown");

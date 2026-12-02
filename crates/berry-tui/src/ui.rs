@@ -1,11 +1,12 @@
 use crate::{App, Help, Hit, PromptKind, Repeat, SortTarget, Tab, COMMANDS};
 use ratatui::{
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{Block, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap},
     Frame,
 };
+use crate::theme;
 use std::time::{Duration, Instant};
 
 fn fmt(d: Duration) -> String {
@@ -13,27 +14,61 @@ fn fmt(d: Duration) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-fn bar(ratio: f64, width: u16) -> String {
-    let filled = width as f64 * ratio.clamp(0.0, 1.0);
-    let full = filled.floor() as usize;
-    let mut s = "█".repeat(full);
-    if full < width as usize {
-        const TIPS: [&str; 8] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
-        s.push_str(TIPS[((filled - full as f64) * 8.0) as usize]);
-    }
-    s
+/// The playing marker for a list row (or blank space of the same width), from the theme.
+fn marker(playing: bool) -> (String, Style) {
+    let th = theme::get();
+    let sym = &th.theme.symbols.playing;
+    if playing { (format!("{sym} "), th.playing) } else { (" ".repeat(width(sym) + 1), Style::new()) }
 }
 
-fn dim() -> Style { Style::new().add_modifier(Modifier::DIM) }
-fn bold() -> Style { Style::new().add_modifier(Modifier::BOLD) }
+/// The progress bar, in the theme's symbols: the played part, then the track for the rest.
+fn bar(ratio: f64, width: u16) -> Line<'static> {
+    let th = theme::get();
+    let sym = &th.theme.symbols;
+    let width = width as usize;
+    let (done_w, track_w) = (crate::ui::width(&sym.progress_done).max(1), crate::ui::width(&sym.progress_track).max(1));
+    let filled = width as f64 * ratio.clamp(0.0, 1.0);
+    let full = (filled / done_w as f64).floor() as usize;
+    let mut done = sym.progress_done.repeat(full);
+    let mut used = full * done_w;
+    // the smooth tip: eighths of a block (only makes sense with a full block)
+    if sym.progress_smooth && sym.progress_done == "█" && used < width {
+        const TIPS: [&str; 8] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
+        let tip = TIPS[((filled - full as f64) * 8.0) as usize];
+        if !tip.is_empty() { done.push_str(tip); used += 1; }
+    }
+    let rest = sym.progress_track.repeat(width.saturating_sub(used) / track_w);
+    Line::from(vec![Span::styled(done, th.progress), Span::styled(rest, th.progress_track)])
+}
 
-/// A bordered list. The focused one highlights its row in reverse; unfocused ones just embolden it.
+pub fn dim() -> Style { theme::get().dim }
+pub fn bold() -> Style { theme::get().bold }
+
+/// Where you're typing, in the theme's cursor.
+fn cursor() -> Span<'static> { Span::styled(theme::get().theme.symbols.cursor.clone(), bold()) }
+
+/// A box with the theme's borders.
+pub fn bordered() -> Block<'static> {
+    let th = theme::get();
+    // titles in the text colour, rather than inheriting the border's
+    let text = Style::new().fg(th.base.fg.unwrap_or(ratatui::style::Color::Reset));
+    Block::bordered().border_set(th.set).border_style(th.border).title_style(text)
+}
+
+/// Wipe an area (for a popup or toast), leaving the theme's background rather than the terminal's.
+pub fn clear(f: &mut Frame, area: Rect) {
+    f.render_widget(Clear, area);
+    f.render_widget(Block::new().style(theme::get().base), area);
+}
+
+/// A bordered list. The focused one highlights its row; unfocused ones show it more quietly.
 fn list(f: &mut Frame, area: Rect, title: &str, items: Vec<ListItem<'static>>, state: &mut ListState, focused: bool) {
-    let highlight = if focused { Style::new().add_modifier(Modifier::REVERSED) } else { bold() };
-    let title_style = if focused { bold() } else { dim() };
+    let th = theme::get();
+    let highlight = if focused { th.selected } else { th.selected_unfocused };
+    let title_style = if focused { th.title } else { th.title_unfocused };
     f.render_stateful_widget(
         List::new(items)
-            .block(Block::bordered().title(format!(" {title} ")).title_style(title_style))
+            .block(bordered().title(format!(" {title} ")).title_style(title_style))
             .highlight_style(highlight),
         area,
         state,
@@ -41,6 +76,9 @@ fn list(f: &mut Frame, area: Rect, title: &str, items: Vec<ListItem<'static>>, s
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
+    // the theme's background and text colour, under everything
+    let base = theme::get().base;
+    if base != Style::new() { f.render_widget(Block::new().style(base), f.area()); }
     draw_screen(f, app);
     draw_picker(f, app);
     draw_prompt(f, app);
@@ -61,7 +99,7 @@ fn draw_chooser(f: &mut Frame, app: &App) {
         .map(|(label, note)| ListItem::new(row(None, vec![(label.clone(), Style::new())], vec![col(note.clone(), dim(), note_w, true)], inner.width, None)))
         .collect();
     let mut state = c.state.clone();
-    f.render_stateful_widget(List::new(items).highlight_style(Style::new().add_modifier(Modifier::REVERSED)), inner, &mut state);
+    f.render_stateful_widget(List::new(items).highlight_style(theme::get().selected), inner, &mut state);
 }
 
 /// A small box centred on the screen, cleared and titled; returns the space inside.
@@ -69,8 +107,8 @@ fn popup(f: &mut Frame, width: u16, height: u16, title: &str) -> Rect {
     let area = f.area();
     let (w, h) = (width.min(area.width.saturating_sub(4)), height.min(area.height.saturating_sub(2)));
     let rect = Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 3, width: w, height: h };
-    f.render_widget(Clear, rect);
-    let block = Block::bordered().title(format!(" {title} ")).padding(Padding::horizontal(1));
+    clear(f, rect);
+    let block = bordered().title(format!(" {title} ")).padding(Padding::horizontal(1));
     let inner = block.inner(rect);
     f.render_widget(block, rect);
     inner
@@ -87,7 +125,7 @@ fn draw_picker(f: &mut Frame, app: &mut App) {
     let [typed, gap, list_area] = Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(1)]).areas(inner);
     let _ = gap;
     f.render_widget(
-        Paragraph::new(Line::from(vec![Span::styled("/ ", dim()), Span::raw(picker.query.clone()), Span::styled("▏", bold())])),
+        Paragraph::new(Line::from(vec![Span::styled("/ ", dim()), Span::raw(picker.query.clone()), cursor()])),
         typed,
     );
     let new_label = if picker.query.trim().is_empty() { "+ new playlist".to_string() } else { format!("+ new playlist \"{}\"", picker.query.trim()) };
@@ -97,7 +135,7 @@ fn draw_picker(f: &mut Frame, app: &mut App) {
         items.push(ListItem::new(row(None, vec![(p.name.clone(), Style::new())], vec![col(p.songs.len().to_string(), dim(), 5, true)], list_area.width, None)));
     }
     let mut state = picker.state.clone();
-    f.render_stateful_widget(List::new(items).highlight_style(Style::new().add_modifier(Modifier::REVERSED)), list_area, &mut state);
+    f.render_stateful_widget(List::new(items).highlight_style(theme::get().selected), list_area, &mut state);
 }
 
 /// Naming a new playlist, renaming one, or confirming a delete.
@@ -106,11 +144,11 @@ fn draw_prompt(f: &mut Frame, app: &App) {
     let (title, line) = match &prompt.kind {
         PromptKind::NewPlaylist(songs) => (
             format!("new playlist with {} song{}", songs.len(), if songs.len() == 1 { "" } else { "s" }),
-            Line::from(vec![Span::styled("name: ", dim()), Span::raw(prompt.text.clone()), Span::styled("▏", bold())]),
+            Line::from(vec![Span::styled("name: ", dim()), Span::raw(prompt.text.clone()), cursor()]),
         ),
         PromptKind::Rename(_) => (
             "rename playlist".to_string(),
-            Line::from(vec![Span::styled("name: ", dim()), Span::raw(prompt.text.clone()), Span::styled("▏", bold())]),
+            Line::from(vec![Span::styled("name: ", dim()), Span::raw(prompt.text.clone()), cursor()]),
         ),
         PromptKind::Delete(i) => (
             "delete playlist".to_string(),
@@ -130,14 +168,14 @@ fn draw_command_line(f: &mut Frame, app: &App) {
     let Some(line) = &app.command else { return };
     let area = f.area();
     let bar = Rect { x: area.x, y: area.bottom().saturating_sub(1), width: area.width, height: 1 };
-    let mut spans = vec![Span::styled(":", bold()), Span::raw(line.clone()), Span::styled("▏", bold())];
+    let mut spans = vec![Span::styled(":", bold()), Span::raw(line.clone()), cursor()];
     if !line.contains(' ') {
         let hints: Vec<&str> = COMMANDS.iter().copied().filter(|c| c.starts_with(line.as_str())).collect();
         if !hints.is_empty() && hints.len() < COMMANDS.len() {
             spans.push(Span::styled(format!("   {}", hints.join("  ")), dim()));
         }
     }
-    f.render_widget(Clear, bar);
+    clear(f, bar);
     f.render_widget(Paragraph::new(Line::from(spans)), bar);
 }
 
@@ -229,19 +267,51 @@ fn draw_blocks(f: &mut Frame, app: &mut App) {
     }
 }
 
+/// The now playing boxes' title, from the theme: words, the moving {equalizer}, and any of the
+/// song's details. The equalizer moves with the song's position, so it freezes when paused.
 fn now_playing_title(app: &App) -> String {
-    if !app.nerd_icons { return " now playing ".into(); }
-    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-    if app.playing().is_none() || app.waiting { return format!(" {} ", "▁".repeat(8)); }
+    let th = theme::get();
+    let format = th.icons(app.nerd_icons).title.clone();
+    let text = theme::fill(&format, |key| match key {
+        "equalizer" => equalizer(app),
+        _ => app.playing().filter(|_| !app.waiting).map_or(String::new(), |t| detail(t, key)),
+    })
+    .unwrap_or_default();
+    if text.trim().is_empty() { String::new() } else { format!(" {} ", text.trim()) }
+}
+
+fn equalizer(app: &App) -> String {
+    let th = theme::get();
+    let (levels, n) = (&th.theme.symbols.equalizer, th.theme.symbols.equalizer_width);
+    if app.playing().is_none() || app.waiting { return levels[0].repeat(n); }
+    let top = (levels.len() - 1) as f64;
     let t = (app.sink.get_pos().as_secs_f64() * 8.0).floor() / 8.0;
-    let bars: String = (0..8)
+    (0..n)
         .map(|i| {
             let i = i as f64;
             let h = 0.5 + 0.3 * (t * (2.1 + i * 0.37) + i * 1.3).sin() + 0.2 * (t * (5.3 + i * 0.61) + i * 0.7).sin();
-            BARS[(h.clamp(0.0, 1.0) * 7.0).round() as usize]
+            levels[(h.clamp(0.0, 1.0) * top).round() as usize].as_str()
         })
-        .collect();
-    format!(" {bars} ")
+        .collect()
+}
+
+/// One of a song's details, by its name in theme formats.
+fn detail(t: &berry_core::library::Track, key: &str) -> String {
+    match key {
+        "title" => t.title.clone(),
+        "artist" => t.artist.clone(),
+        "album" => t.album.clone(),
+        "year" if t.year > 0 => t.year.to_string(),
+        "track" if t.number > 0 => t.number.to_string(),
+        "disc" if t.disc > 0 => t.disc.to_string(),
+        "length" if !t.duration.is_zero() => fmt(t.duration),
+        _ => String::new(),
+    }
+}
+
+/// The song's lines under the cover, as the theme lays them out.
+fn song_lines(t: &berry_core::library::Track) -> Vec<Line<'static>> {
+    theme::get().now_playing.iter().filter_map(|(format, style)| theme::fill(format, |k| detail(t, k)).map(|s| Line::styled(s, *style))).collect()
 }
 
 const BAR_ROWS: u16 = 10;
@@ -249,12 +319,12 @@ const BAR_ROWS: u16 = 10;
 fn draw_now_bar(f: &mut Frame, app: &mut App, area: Rect) {
     let cover_cols = if app.cover_wide { (BAR_ROWS as u32 * 32 / 9) as u16 } else { BAR_ROWS * 2 };
     let [cover, info] = Layout::horizontal([Constraint::Length(cover_cols + 2), Constraint::Min(20)]).areas(area);
-    let cover_block = Block::bordered().border_style(dim());
+    let cover_block = bordered().border_style(theme::get().cover_border);
     app.cover_area = cover_block.inner(cover);
     f.render_widget(cover_block, cover);
     draw_blocks(f, app);
 
-    let block = Block::bordered().title(now_playing_title(app)).padding(Padding::horizontal(1));
+    let block = bordered().title(now_playing_title(app)).padding(Padding::horizontal(1));
     let inner = block.inner(info);
     f.render_widget(block, info);
     draw_track_info(f, app, inner);
@@ -272,7 +342,7 @@ fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
     for (i, t) in Tab::ALL.iter().enumerate() {
         let label = if compact && *t != app.tab { format!(" [{}] ", i + 1) } else { format!(" [{}] {} ", i + 1, t.name()) };
         spans.push(if *t == app.tab {
-            Span::styled(label, Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
+            Span::styled(label, theme::get().tab_active)
         } else {
                 Span::styled(label, dim())
             });
@@ -287,7 +357,7 @@ fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
         used += 3 + width(&shown) + usize::from(app.editing);
         spans.push(Span::styled(" / ", dim()));
         spans.push(Span::raw(shown));
-        if app.editing { spans.push(Span::styled("▏", bold())); }
+        if app.editing { spans.push(cursor()); }
     }
     // "? help" only if there's room for it, rather than half of it
     if used + 10 <= area.width as usize { spans.push(Span::styled("    ? help", dim())); }
@@ -453,9 +523,9 @@ fn draw_queue(f: &mut Frame, app: &mut App, area: Rect) {
         .iter()
         .enumerate()
         .map(|(i, tr)| {
-            let mark = if Some(i) == app.current { "♪ " } else { "  " };
+            let (mark, mark_style) = marker(Some(i) == app.current);
             ListItem::new(row(
-                Some((mark.to_string(), Style::new())),
+                Some((mark.clone(), mark_style)),
                 vec![(tr.title.clone(), Style::new())],
                 vec![col(tr.artist.clone(), dim(), artist_w, false), col(right(tr), dim(), dur_w, true)],
                 width,
@@ -494,11 +564,11 @@ fn track_items(app: &App, album: Option<usize>, width: u16, sel: Option<usize>, 
                 .iter()
                 .enumerate()
                 .map(|(i, tr)| {
-                    let mark = if Some(&tr.path) == playing.as_ref() { "♪ " } else { "  " };
+                    let (mark, mark_style) = marker(Some(&tr.path) == playing.as_ref());
                     // untagged songs have no track number: leave the space blank rather than show 0
                     let number = if tr.number > 0 { format!("{:>2}", tr.number) } else { "  ".to_string() };
                     ListItem::new(row(
-                        Some((format!("{mark}{number}  "), Style::new())),
+                        Some((format!("{mark}{number}  "), mark_style)),
                         vec![(tr.title.clone(), Style::new())],
                         vec![col(fmt(tr.duration), dim(), dur_w, true)],
                         width,
@@ -530,7 +600,7 @@ fn draw_playlists(f: &mut Frame, app: &mut App, area: Rect) {
         .collect();
     let mut title = format!("playlists · {}", sort_label(app, SortTarget::Playlists));
     if app.filtering || !app.playlist_filter.is_empty() {
-        title = format!("{title} · /{}{}", app.playlist_filter, if app.filtering { "▏" } else { "" });
+        title = format!("{title} · /{}{}", app.playlist_filter, if app.filtering { theme::get().theme.symbols.cursor.clone() } else { String::new() });
     }
     app.sort_anchors[SortTarget::Playlists as usize] = l;
     if lists.is_empty() {
@@ -539,7 +609,7 @@ fn draw_playlists(f: &mut Frame, app: &mut App, area: Rect) {
         } else {
             "no playlists match. Esc clears the filter."
         };
-        f.render_widget(Paragraph::new(hint).style(dim()).wrap(Wrap { trim: true }).block(Block::bordered().title(format!(" {title} ")).padding(Padding::uniform(1))), l);
+        f.render_widget(Paragraph::new(hint).style(dim()).wrap(Wrap { trim: true }).block(bordered().title(format!(" {title} ")).padding(Padding::uniform(1))), l);
     } else {
         list(f, l, &title, lists, &mut app.playlist_state, focus == 0);
     }
@@ -558,10 +628,10 @@ fn draw_playlists(f: &mut Frame, app: &mut App, area: Rect) {
         .iter()
         .enumerate()
         .map(|(i, tr)| {
-            let mark = if Some(&tr.path) == playing.as_ref() { "♪ " } else { "  " };
+            let (mark, mark_style) = marker(Some(&tr.path) == playing.as_ref());
             if app.in_library(&tr.path) {
                 ListItem::new(row(
-                    Some((mark.to_string(), Style::new())),
+                    Some((mark.clone(), mark_style)),
                     vec![(tr.title.clone(), Style::new())],
                     vec![col(tr.artist.clone(), dim(), artist_w, false), col(fmt(tr.duration), dim(), dur_w, true)],
                     width,
@@ -628,7 +698,7 @@ fn draw_search(f: &mut Frame, app: &mut App, area: Rect) {
     if app.query.is_empty() {
         let hint = Paragraph::new("type to search artists, albums and songs.\nenter plays a song or opens an album or artist; a adds to the queue.")
             .style(dim())
-            .block(Block::bordered().title(" search ").padding(Padding::uniform(1)));
+            .block(bordered().title(" search ").padding(Padding::uniform(1)));
         f.render_widget(hint, area);
         return;
     }
@@ -662,7 +732,7 @@ fn draw_search(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_now_playing(f: &mut Frame, app: &mut App, area: Rect) {
-    let block = Block::bordered().title(now_playing_title(app));
+    let block = bordered().title(now_playing_title(app));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -683,7 +753,7 @@ fn draw_now_playing(f: &mut Frame, app: &mut App, area: Rect) {
         height: rows + 2,
     };
     if rows >= 4 {
-        let cover_block = Block::bordered().border_style(dim());
+        let cover_block = bordered().border_style(theme::get().cover_border);
         app.cover_area = cover_block.inner(frame);
         f.render_widget(cover_block, frame);
         draw_blocks(f, app);
@@ -715,29 +785,13 @@ fn draw_track_info(f: &mut Frame, app: &App, info: Rect) {
         // the song is still being fetched: it starts the moment it's ready
         Some(t) if app.waiting => {
             let label = app.statuses.get(&t.path).map_or(String::new(), |s| s.label.clone());
-            f.render_widget(
-                Paragraph::new(vec![
-                    Line::styled(t.title.clone(), bold()),
-                    Line::raw(t.artist.clone()),
-                    Line::styled(t.album.clone(), dim()),
-                ])
-                .wrap(Wrap { trim: true }),
-                text,
-            );
+            f.render_widget(Paragraph::new(song_lines(t)).wrap(Wrap { trim: true }), text);
             f.render_widget(Paragraph::new(Line::styled(format!("getting it ready · {label}"), dim())), time);
         }
         Some(t) => {
             let pos = app.sink.get_pos();
             let ratio = if t.duration.is_zero() { 0.0 } else { (pos.as_secs_f64() / t.duration.as_secs_f64()).min(1.0) };
-            f.render_widget(
-                Paragraph::new(vec![
-                    Line::styled(t.title.clone(), bold()),
-                    Line::raw(t.artist.clone()),
-                    Line::styled(t.album.clone(), dim()),
-                ])
-                    .wrap(Wrap { trim: true }),
-                text,
-            );
+            f.render_widget(Paragraph::new(song_lines(t)).wrap(Wrap { trim: true }), text);
             f.render_widget(Paragraph::new(bar(ratio, gauge.width)), gauge);
             f.render_widget(
                 Paragraph::new(Line::from(vec![
@@ -750,27 +804,34 @@ fn draw_track_info(f: &mut Frame, app: &App, info: Rect) {
         None => f.render_widget(Paragraph::new("nothing playing").style(dim()), text),
     }
 
-    // controls with their keys underneath: plain symbols every font has,
-    // or Nerd Font icons when BERRY_ICONS=nerd
+    // controls from the theme's icons (plain or Nerd Font), each with its key underneath
+    let th = theme::get();
+    let ic = th.icons(app.nerd_icons);
     let playing = app.current.is_some() && !app.sink.is_paused();
-    let vol = (app.volume * 100.0).round();
-    let (icons, keys) = if app.nerd_icons {
-        let play = if playing { "\u{f03e4}" } else { "\u{f040a}" };
-        (format!("\u{f04ae}   {play}   \u{f04ad}      vol {vol}%"), "p   spc   n      - =")
-    } else {
-        let play = if playing { "‖" } else { "▶" };
-        (format!("|◀   {play}   ▶|     vol {vol}%"), "p   spc  n      - =")
-    };
-    // repeat and shuffle: Nerd Font icons when they're on, plain words otherwise
-    let (rep_all, rep_one, shuffled) =
-        if app.nerd_icons { ("\u{f0456}", "\u{f0458}", "\u{f049d}") } else { ("repeat all", "repeat one", "shuffled") };
-    let icons = match app.repeat {
-        Repeat::Off => icons,
-        Repeat::All => format!("{icons}   {rep_all}"),
-        Repeat::One => format!("{icons}   {rep_one}"),
-    };
-    let icons = if app.unshuffled.is_some() { format!("{icons}   {shuffled}") } else { icons };
-    f.render_widget(Paragraph::new(vec![Line::raw(icons), Line::styled(keys, dim())]), controls);
+    let vol = format!("vol {}%", (app.volume * 100.0).round());
+    let play = if playing { &ic.pause } else { &ic.play };
+    // the icons spaced as always; each key centred under its icon (never overlapping the last)
+    let (mut icons, mut keys) = (String::new(), String::new());
+    let (mut at, mut keys_end) = (0usize, 0usize);
+    for (icon, key, gap) in [(ic.prev.as_str(), "p", 3), (play.as_str(), "spc", 3), (ic.next.as_str(), "n", 5), (vol.as_str(), "- =", 0)] {
+        let (iw, kw) = (width(icon), width(key));
+        icons.push_str(icon);
+        icons.push_str(&" ".repeat(gap));
+        // (the volume's keys start where "vol" does)
+        let centre = if key == "- =" { at + kw.saturating_sub(1) / 2 } else { at + iw.saturating_sub(1) / 2 };
+        let start = centre.saturating_sub(kw.saturating_sub(1) / 2).max(keys_end + usize::from(keys_end > 0));
+        keys.push_str(&" ".repeat(start - keys_end));
+        keys.push_str(key);
+        keys_end = start + kw;
+        at += iw + gap;
+    }
+    match app.repeat {
+        Repeat::Off => {}
+        Repeat::All => icons.push_str(&format!("   {}", ic.repeat_all)),
+        Repeat::One => icons.push_str(&format!("   {}", ic.repeat_one)),
+    }
+    if app.unshuffled.is_some() { icons.push_str(&format!("   {}", ic.shuffled)); }
+    f.render_widget(Paragraph::new(vec![Line::raw(icons.trim_end().to_string()), Line::styled(keys.trim_end().to_string(), dim())]), controls);
 }
 
 fn draw_lyrics(f: &mut Frame, app: &mut App, area: Rect) {
@@ -781,7 +842,7 @@ fn draw_lyrics(f: &mut Frame, app: &mut App, area: Rect) {
         (Some((_, t)), _) => format!(" lyrics · {t} "),
         _ => " lyrics ".to_string(),
     };
-    let block = Block::bordered().title(title).padding(Padding::new(2, 2, 1, 0));
+    let block = bordered().title(title).padding(Padding::new(2, 2, 1, 0));
     let inner = block.inner(area);
     f.render_widget(block, area);
     let message = |f: &mut Frame, lines: Vec<&str>| {
@@ -821,9 +882,9 @@ fn draw_lyrics(f: &mut Frame, app: &mut App, area: Rect) {
         .take(height)
         .map(|(i, text)| {
             let style = match current {
-                Some(c) if *i == c => bold(),
-                Some(c) if *i < c => dim(), // already sung
-                _ if lyrics.synced && current.is_none() => dim(), // before the first line
+                Some(c) if *i == c => theme::get().lyrics_current,
+                Some(c) if *i < c => theme::get().lyrics_sung, // already sung
+                _ if lyrics.synced && current.is_none() => theme::get().lyrics_sung, // before the first line
                 _ => Style::new(),
             };
             Line::styled(text.clone(), style)
@@ -842,12 +903,12 @@ fn draw_toasts(f: &mut Frame, app: &mut App, area: Rect) {
         let height = lines + 3; // borders, plus a blank row for the bottom of the icon
         if height > area.bottom().saturating_sub(y) { break; }
         let rect = Rect { x: area.right().saturating_sub(width + 1), y, width, height };
-        f.render_widget(Clear, rect);
+        clear(f, rect);
         f.render_widget(
             Paragraph::new(t.text.as_str())
                 .wrap(Wrap { trim: true })
                 // the title is one bit of border then a 4-cell gap, right where the icon goes
-                .block(Block::bordered().title("─    ").padding(Padding::new(1, 1, 1, 0))),
+                .block(bordered().title(format!("{}    ", theme::get().set.horizontal_top)).padding(Padding::new(1, 1, 1, 0))),
             rect,
         );
         // the icon's box: 4 cells wide, from the row above the toast down into its first row
@@ -878,11 +939,11 @@ fn draw_sort_menu(f: &mut Frame, app: &mut App, area: Rect) {
     let x = anchor.right().saturating_sub(w + 1).max(anchor.x + 1);
     let y = (anchor.y + 1).min(area.bottom().saturating_sub(h));
     let rect = Rect { x, y, width: w, height: h };
-    f.render_widget(Clear, rect);
+    clear(f, rect);
     f.render_stateful_widget(
         List::new(items)
-            .block(Block::bordered().title(format!(" sort {} ", menu.target.noun())).title_style(bold()))
-            .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+            .block(bordered().title(format!(" sort {} ", menu.target.noun())).title_style(bold()))
+            .highlight_style(theme::get().selected),
         rect,
         &mut menu.state,
     );
@@ -905,8 +966,8 @@ fn draw_help(f: &mut Frame, area: Rect, which: Help) {
         let w = w.min(area.width.saturating_sub(2));
         let h = h.min(area.height);
         let rect = Rect { x: area.x + (area.width.saturating_sub(w)) / 2, y: area.y + (area.height.saturating_sub(h)) / 2, width: w, height: h };
-        f.render_widget(Clear, rect);
-        let block = Block::bordered().title(format!(" {title} ")).padding(Padding::horizontal(1));
+        clear(f, rect);
+        let block = bordered().title(format!(" {title} ")).padding(Padding::horizontal(1));
         let inner = block.inner(rect);
         f.render_widget(block, rect);
         inner
@@ -970,6 +1031,7 @@ fn draw_help(f: &mut Frame, area: Rect, which: Help) {
                 (":rescan", "reread the current folder"),
                 (":icons nerd", "Nerd Font control icons (:icons plain to undo)"),
                 (":art blocks", "covers in blocks, for terminals without Sixel (auto / sixel)"),
+                (":theme", "make your theme file (if needed) and show where it is"),
                 (":help", "this list"),
                 (":q", "quit"),
                 ("", ""),
